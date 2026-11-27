@@ -2,6 +2,8 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthScreen } from '../AuthScreen';
 
+const signInWithOAuthMock = vi.fn().mockResolvedValue({ error: null });
+
 vi.mock('../../../lib/supabase', () => ({
   isSupabaseConfigured: true,
   supabase: {
@@ -11,6 +13,7 @@ vi.mock('../../../lib/supabase', () => ({
       }),
       signUp: vi.fn().mockResolvedValue({ error: null }),
       signInWithOtp: vi.fn().mockResolvedValue({ error: null }),
+      signInWithOAuth: (...args: unknown[]) => signInWithOAuthMock(...args),
     },
   },
 }));
@@ -40,5 +43,17 @@ describe('AuthScreen', () => {
       await screen.findByText(/check your email and password and try again/i)
     ).toBeInTheDocument();
   });
-});
 
+  it('triggers Google OAuth sign-in when clicking Continue with Google', async () => {
+    render(<AuthScreen />);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /continue with google/i })
+    );
+
+    expect(signInWithOAuthMock).toHaveBeenCalledWith({
+      provider: 'google',
+      options: { redirectTo: window.location.origin },
+    });
+  });
+});

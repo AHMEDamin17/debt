@@ -40,9 +40,10 @@ if (writeEnv) {
 console.log('--- Frontend / Render Env ---');
 console.log(`VITE_VAPID_PUBLIC_KEY=${vapid.publicKey}\n`);
 
+const subjectEmail = process.env.VAPID_SUBJECT_EMAIL || 'aminkhizer377@gmail.com';
 console.log('--- Supabase Edge Function Secrets ---');
 console.log(
-  `npx supabase secrets set VAPID_PUBLIC_KEY=${vapid.publicKey} VAPID_PRIVATE_KEY=${vapid.privateKey} VAPID_SUBJECT=mailto:admin@example.com CRON_SECRET=${cronSecret} PUSH_FUNCTION_SECRET=${pushSecret}\n`
+  `npx supabase secrets set VAPID_PUBLIC_KEY=${vapid.publicKey} VAPID_PRIVATE_KEY=${vapid.privateKey} VAPID_SUBJECT=mailto:${subjectEmail} CRON_SECRET=${cronSecret} PUSH_FUNCTION_SECRET=${pushSecret}\n`
 );
 
 console.log('--- GitHub Actions Secrets ---');
