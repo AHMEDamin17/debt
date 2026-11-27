@@ -1,10 +1,28 @@
-import { randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import webpush from 'web-push';
+
+function generateVapidKeys() {
+  const { publicKey, privateKey } = generateKeyPairSync('ec', {
+    namedCurve: 'prime256v1',
+  });
+  const pubJwk = publicKey.export({ format: 'jwk' });
+  const privJwk = privateKey.export({ format: 'jwk' });
+
+  const uncompressedPoint = Buffer.concat([
+    Buffer.from([0x04]),
+    Buffer.from(pubJwk.x, 'base64url'),
+    Buffer.from(pubJwk.y, 'base64url'),
+  ]);
+
+  return {
+    publicKey: uncompressedPoint.toString('base64url'),
+    privateKey: privJwk.d,
+  };
+}
 
 const writeEnv = process.argv.includes('--write-env');
-const vapid = webpush.generateVAPIDKeys();
+const vapid = generateVapidKeys();
 const cronSecret = randomBytes(24).toString('hex');
 const pushSecret = randomBytes(24).toString('hex');
 
