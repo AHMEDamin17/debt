@@ -1,0 +1,9 @@
+{
+  "name": "Debt Tracker",
+  "short_name": "DebtTracker",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "description": "Mobile-first debt repayment tracker and immutable payment proof ledger."
+}
