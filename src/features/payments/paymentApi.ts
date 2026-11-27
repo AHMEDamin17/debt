@@ -1,6 +1,7 @@
 import type { PayeeDetails, PaymentRow } from '../../lib/database.types';
 import { supabase } from '../../lib/supabase';
 import { validateScreenshotFile } from '../../lib/validation';
+import { triggerDebtPush } from '../notifications/pushClient';
 
 const MIME_TO_EXT: Record<string, string> = {
   'image/png': 'png',
@@ -66,7 +67,9 @@ export async function submitPaymentProof(
     throw new Error(error?.message || 'Could not submit payment proof.');
   }
 
-  return data as PaymentRow;
+  const saved = data as PaymentRow;
+  void triggerDebtPush(saved.debt_id);
+  return saved;
 }
 
 export async function getSignedScreenshotUrl(path: string): Promise<string> {
@@ -98,6 +101,8 @@ export async function reviewPayment(
   if (error || !data) {
     throw new Error(error?.message || 'Unable to update payment review.');
   }
-  return data as PaymentRow;
+  const reviewed = data as PaymentRow;
+  void triggerDebtPush(reviewed.debt_id);
+  return reviewed;
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { BellRing, LogOut, Plus } from 'lucide-react';
+import { BellRing, LogOut, Plus, X } from 'lucide-react';
 import { AppShell, type AppTab } from './components/AppShell';
 import { AuthScreen } from './features/auth/AuthScreen';
 import { AuthProvider, useAuth } from './features/auth/useAuth';
@@ -14,9 +14,12 @@ import {
   markNotificationRead,
 } from './features/notifications/notificationApi';
 import {
+  getPushStatus,
   isWebPushSupported,
   registerServiceWorker,
+  sendTestPush,
   subscribeToWebPush,
+  type PushDeviceStatus,
 } from './features/notifications/pushClient';
 import { PaymentProofModal } from './features/payments/PaymentProofModal';
 import { SubmitPaymentForm } from './features/payments/SubmitPaymentForm';
@@ -29,12 +32,16 @@ function TrackerDashboard() {
   const [roleFilter, setRoleFilter] = useState<'payer' | 'lender'>('payer');
   const [debts, setDebts] = useState<DebtWithPayments[]>([]);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [liveAlert, setLiveAlert] = useState<NotificationRow | null>(null);
   const [selectedDebtId, setSelectedDebtId] = useState<string | null>(null);
   const [selectedPayment, setSelectedPayment] = useState<PaymentRow | null>(null);
   const [showPayForm, setShowPayForm] = useState(false);
   const [fetching, setFetching] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [pushStatus, setPushStatus] = useState<string | null>(null);
+  const [pushDeviceStatus, setPushDeviceStatus] =
+    useState<PushDeviceStatus>('default');
+  const [pushMessage, setPushMessage] = useState<string | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!user) return;
@@ -57,7 +64,9 @@ function TrackerDashboard() {
   }, [user]);
 
   useEffect(() => {
-    void registerServiceWorker();
+    void registerServiceWorker().then(() =>
+      getPushStatus().then(setPushDeviceStatus)
+    );
   }, []);
 
   useEffect(() => {
@@ -74,13 +83,42 @@ function TrackerDashboard() {
           table: 'notifications',
           filter: `user_id=eq.${user.id}`,
         },
-        () => {
+        (payload) => {
+          const incoming = payload.new as NotificationRow | undefined;
+          if (incoming) {
+            setLiveAlert(incoming);
+            if (
+              typeof document !== 'undefined' &&
+              document.hidden &&
+              'Notification' in window &&
+              Notification.permission === 'granted' &&
+              'serviceWorker' in navigator
+            ) {
+              void navigator.serviceWorker.ready.then((reg) =>
+                reg.showNotification(incoming.title, {
+                  body: incoming.body,
+                  icon: '/icons/icon-192.png',
+                  badge: '/icons/icon-192.png',
+                })
+              );
+            }
+          }
           void loadData();
         }
       )
       .subscribe();
 
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        void loadData();
+      }
+    };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
     return () => {
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
       void supabase.removeChannel(channel);
     };
   }, [user, loadData]);
@@ -106,24 +144,56 @@ function TrackerDashboard() {
 
   async function handleEnablePush() {
     if (!user) return;
+    setPushBusy(true);
+    setPushMessage(null);
     try {
       const ok = await subscribeToWebPush(user.id);
-      setPushStatus(
+      const nextStatus = await getPushStatus();
+      setPushDeviceStatus(nextStatus);
+      setPushMessage(
         ok
-          ? 'Mobile push notifications enabled.'
-          : 'Push notifications unavailable or permission declined.'
+          ? 'Mobile push notifications enabled on this device.'
+          : nextStatus === 'denied'
+            ? 'Notifications are blocked in your browser site settings.'
+            : 'Could not enable push notifications.'
       );
     } catch {
-      setPushStatus('Could not enable push notifications on this device.');
+      setPushMessage('Could not enable push notifications on this device.');
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleTestPush() {
+    setPushBusy(true);
+    setPushMessage(null);
+    try {
+      const result = await sendTestPush();
+      if (result.error) {
+        setPushMessage(result.error);
+      } else if (result.sent === 0) {
+        setPushMessage(
+          'No active push subscription found on the server. Tap Enable push notifications first.'
+        );
+      } else {
+        setPushMessage(`Sent test alert to ${result.sent} device(s).`);
+      }
+    } finally {
+      setPushBusy(false);
     }
   }
 
   async function handleOpenDebtFromAlert(debtId: string, notifId: string) {
-    await markNotificationRead(notifId);
+    try {
+      await markNotificationRead(notifId);
+    } catch {
+      // Non-blocking
+    }
     const target = debts.find((d) => d.id === debtId);
     if (target) {
       setRoleFilter(target.borrower_id === user?.id ? 'payer' : 'lender');
     }
+    setLiveAlert(null);
     setSelectedDebtId(debtId);
     setShowPayForm(false);
     setActiveTab('tracker');
@@ -142,6 +212,36 @@ function TrackerDashboard() {
       }}
       unreadCount={unreadCount}
     >
+      {liveAlert ? (
+        <div
+          role="status"
+          className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (liveAlert.debt_id) {
+                void handleOpenDebtFromAlert(liveAlert.debt_id, liveAlert.id);
+              } else {
+                setLiveAlert(null);
+              }
+            }}
+            className="text-left"
+          >
+            <div className="font-semibold">{liveAlert.title}</div>
+            <div className="text-xs text-emerald-900">{liveAlert.body}</div>
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss alert"
+            onClick={() => setLiveAlert(null)}
+            className="rounded p-1 text-emerald-800 hover:bg-emerald-100"
+          >
+            <X className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
+
       {loadError ? (
         <p
           role="alert"
@@ -311,23 +411,48 @@ function TrackerDashboard() {
 
           {isWebPushSupported() ? (
             <div className="rounded-xl border border-slate-200 bg-white p-4">
-              <h3 className="text-sm font-semibold text-slate-900">
-                Mobile alerts
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Mobile alerts
+                </h3>
+                <span className="text-xs font-medium text-slate-600">
+                  {pushDeviceStatus === 'subscribed'
+                    ? 'Active on device'
+                    : pushDeviceStatus === 'denied'
+                      ? 'Blocked in browser'
+                      : 'Not enabled'}
+                </span>
+              </div>
               <p className="mt-1 text-xs text-slate-600">
-                Receive push notifications for monthly 1st reminders and
-                payment proof updates.
+                Receive push notifications for proposals, monthly 1st
+                reminders, and payment proofs. On iPhone, install to Home Screen
+                first.
               </p>
-              <button
-                type="button"
-                onClick={() => void handleEnablePush()}
-                className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-medium text-slate-800 hover:bg-slate-50"
-              >
-                <BellRing className="h-4 w-4" aria-hidden="true" />
-                Enable push notifications
-              </button>
-              {pushStatus ? (
-                <p className="mt-2 text-xs text-slate-600">{pushStatus}</p>
+              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={pushBusy}
+                  onClick={() => void handleEnablePush()}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-medium text-slate-800 hover:bg-slate-50 disabled:opacity-60"
+                >
+                  <BellRing className="h-4 w-4" aria-hidden="true" />
+                  {pushDeviceStatus === 'subscribed'
+                    ? 'Refresh push subscription'
+                    : 'Enable push notifications'}
+                </button>
+                {pushDeviceStatus === 'subscribed' ? (
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={() => void handleTestPush()}
+                    className="flex min-h-[44px] items-center justify-center rounded-lg bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    Send test alert
+                  </button>
+                ) : null}
+              </div>
+              {pushMessage ? (
+                <p className="mt-2 text-xs text-slate-700">{pushMessage}</p>
               ) : null}
             </div>
           ) : null}

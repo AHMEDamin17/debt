@@ -1,6 +1,11 @@
 self.addEventListener('push', (event) => {
   if (!event.data) return;
-  let payload = { title: 'Debt Tracker', body: 'You have a new update.', url: '/' };
+  let payload = {
+    title: 'Debt Tracker',
+    body: 'You have a new update.',
+    url: '/',
+    tag: 'debt-tracker',
+  };
   try {
     payload = { ...payload, ...event.data.json() };
   } catch {
@@ -10,6 +15,10 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
+      icon: '/icons/icon-192.png',
+      badge: '/icons/icon-192.png',
+      tag: payload.tag,
+      renotify: true,
       data: { url: payload.url || '/' },
     })
   );
@@ -17,7 +26,10 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || '/';
+  const rawUrl = event.notification.data?.url;
+  const targetUrl =
+    typeof rawUrl === 'string' && rawUrl.startsWith('/') ? rawUrl : '/';
+
   event.waitUntil(
     self.clients
       .matchAll({ type: 'window', includeUncontrolled: true })
@@ -31,4 +43,3 @@ self.addEventListener('notificationclick', (event) => {
       })
   );
 });
-

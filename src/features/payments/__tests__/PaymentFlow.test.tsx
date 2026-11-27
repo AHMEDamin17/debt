@@ -92,5 +92,43 @@ describe('Payment flow', () => {
       screen.getByRole('button', { name: /flag issue/i })
     ).toBeInTheDocument();
   });
+
+  it('allows lender to remove flag and mark a flagged payment as acknowledged', async () => {
+    const { reviewPayment } = await import('../paymentApi');
+    const flaggedPayment: PaymentRow = {
+      ...samplePayment,
+      status: 'flagged',
+      lender_feedback: 'Wrong UTR',
+    };
+
+    const { rerender } = render(
+      <PaymentProofModal
+        payment={flaggedPayment}
+        isLender={false}
+        currency="INR"
+        onClose={vi.fn()}
+        onReviewed={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.queryByRole('button', { name: /remove flag/i })
+    ).not.toBeInTheDocument();
+
+    rerender(
+      <PaymentProofModal
+        payment={flaggedPayment}
+        isLender={true}
+        currency="INR"
+        onClose={vi.fn()}
+        onReviewed={vi.fn()}
+      />
+    );
+
+    const resolveBtn = screen.getByRole('button', { name: /remove flag/i });
+    fireEvent.click(resolveBtn);
+
+    expect(reviewPayment).toHaveBeenCalledWith('pay-1', 'acknowledged', undefined);
+  });
 });
 

@@ -1,13 +1,17 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { subscribeToWebPush } from '../pushClient';
+import { getPushStatus, subscribeToWebPush } from '../pushClient';
 
 const rpcMock = vi.fn().mockResolvedValue({ error: null });
+const invokeMock = vi.fn().mockResolvedValue({ data: { sent: 1 }, error: null });
 
 vi.mock('../../../lib/supabase', () => ({
   supabase: {
     rpc: (...args: unknown[]) => rpcMock(...args),
+    functions: {
+      invoke: (...args: unknown[]) => invokeMock(...args),
+    },
   },
 }));
 
@@ -68,6 +72,30 @@ describe('subscribeToWebPush & PWA manifest', () => {
       );
       expect(existsSync(iconPath)).toBe(true);
     }
+  });
+
+  it('reports push subscription state via getPushStatus', async () => {
+    Object.defineProperty(globalThis, 'Notification', {
+      configurable: true,
+      value: { permission: 'granted', requestPermission: vi.fn() },
+    });
+    Object.defineProperty(globalThis.navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        register: vi.fn(),
+        ready: Promise.resolve({
+          pushManager: {
+            getSubscription: vi.fn().mockResolvedValue({ endpoint: 'https://push.example/1' }),
+          },
+        }),
+      },
+    });
+    Object.defineProperty(globalThis.window, 'PushManager', {
+      configurable: true,
+      value: function PushManager() {},
+    });
+
+    expect(await getPushStatus()).toBe('subscribed');
   });
 });
 

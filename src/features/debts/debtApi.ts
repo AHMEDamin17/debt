@@ -5,6 +5,7 @@ import type {
 } from '../../lib/database.types';
 import { supabase } from '../../lib/supabase';
 import type { DebtProposalInput } from '../../lib/validation';
+import { triggerDebtPush } from '../notifications/pushClient';
 
 export type PartySummary = Pick<ProfileRow, 'full_name' | 'email'>;
 
@@ -79,7 +80,9 @@ export async function createDebtProposal(
   if (error || !data) {
     throw new Error(error?.message || 'Could not create debt proposal.');
   }
-  return data as DebtRow;
+  const created = data as DebtRow;
+  void triggerDebtPush(created.id);
+  return created;
 }
 
 export async function updatePendingDebtProposal(
@@ -104,7 +107,9 @@ export async function updatePendingDebtProposal(
   if (error || !data) {
     throw new Error(error?.message || 'Could not update debt proposal.');
   }
-  return data as DebtRow;
+  const updated = data as DebtRow;
+  void triggerDebtPush(updated.id);
+  return updated;
 }
 
 export async function respondToDebtProposal(
@@ -121,6 +126,8 @@ export async function respondToDebtProposal(
   if (error || !data) {
     throw new Error(error?.message || 'Could not update proposal decision.');
   }
-  return data as DebtRow;
+  const updated = data as DebtRow;
+  void triggerDebtPush(updated.id);
+  return updated;
 }
 

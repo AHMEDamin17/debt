@@ -9,7 +9,6 @@ export function extractPushRequest(raw: unknown): PushRequest | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
 
-  // Direct Edge Function invocation
   if (
     typeof obj.user_id === 'string' &&
     typeof obj.title === 'string' &&
@@ -25,7 +24,6 @@ export function extractPushRequest(raw: unknown): PushRequest | null {
     };
   }
 
-  // Supabase Database Webhook payload on notifications INSERT
   if (
     obj.type === 'INSERT' &&
     obj.table === 'notifications' &&
@@ -49,4 +47,3 @@ export function extractPushRequest(raw: unknown): PushRequest | null {
 
   return null;
 }
-

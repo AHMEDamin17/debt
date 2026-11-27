@@ -57,4 +57,16 @@ describe('0001_initial_schema.sql invariants', () => {
     expect(toml).toMatch(/\[functions\.monthly-reminder\][\s\S]*verify_jwt\s*=\s*false/);
     expect(toml).toMatch(/\[functions\.send-push\][\s\S]*verify_jwt\s*=\s*false/);
   });
+
+  it('includes migration 0002 allowing lender to resolve flagged payments and track push dispatch', () => {
+    const m2Path = resolve(
+      process.cwd(),
+      'supabase/migrations/0002_resolve_flagged_payment_and_push.sql'
+    );
+    expect(existsSync(m2Path)).toBe(true);
+    const sql2 = readFileSync(m2Path, 'utf8');
+    expect(sql2).toMatch(/old\.status\s+not\s+in\s*\(\s*'pending_acknowledgement'\s*,\s*'flagged'\s*\)/i);
+    expect(sql2).toMatch(/old\.status\s+in\s*\(\s*'pending_acknowledgement'\s*,\s*'flagged'\s*\)\s+and\s+new\.status\s*=\s*'acknowledged'/i);
+    expect(sql2).toContain('push_dispatched_at');
+  });
 });

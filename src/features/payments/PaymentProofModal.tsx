@@ -254,6 +254,23 @@ export function PaymentProofModal({
             )}
           </div>
         ) : null}
+
+        {isLender && payment.status === 'flagged' ? (
+          <div className="mt-5 space-y-2 border-t border-slate-200 pt-4">
+            <p className="text-xs text-slate-600">
+              Issue resolved? Remove the flag to mark this payment as received
+              and deduct it from the debt balance.
+            </p>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => void handleAction('acknowledged')}
+              className="min-h-[44px] w-full rounded-lg bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+            >
+              {submitting ? 'Saving...' : 'Remove flag & acknowledge'}
+            </button>
+          </div>
+        ) : null}
       </div>
     </div>
   );
