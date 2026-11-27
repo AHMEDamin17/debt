@@ -83,3 +83,4 @@ export function DebtCard({ debt, currentUserId, onSelect }: DebtCardProps) {
     </button>
   );
 }
+

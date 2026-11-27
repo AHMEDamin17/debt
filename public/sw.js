@@ -31,3 +31,4 @@ self.addEventListener('notificationclick', (event) => {
       })
   );
 });
+

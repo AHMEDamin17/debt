@@ -93,3 +93,4 @@ describe('Payment flow', () => {
     ).toBeInTheDocument();
   });
 });
+

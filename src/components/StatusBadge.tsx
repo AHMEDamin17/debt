@@ -43,3 +43,4 @@ export function StatusBadge({ status }: { status: BadgeStatus }) {
     </span>
   );
 }
+

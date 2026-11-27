@@ -5,3 +5,5 @@ dist
 .superpowers
 *.local
 
+
+*.tsbuildinfo

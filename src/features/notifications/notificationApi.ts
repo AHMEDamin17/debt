@@ -39,3 +39,4 @@ export async function markAllNotificationsRead(userId: string): Promise<void> {
     throw new Error('Could not mark notifications as read.');
   }
 }
+

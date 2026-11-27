@@ -1,5 +1,3 @@
-import { formatINR } from '../../lib/format';
-
 export interface ActiveDebtDigest {
   id: string;
   borrower_id: string;
@@ -21,6 +19,19 @@ export interface MonthlyReminderPayload {
   body: string;
 }
 
+function roundCurrency(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+export function formatInr(amount: number, currency = 'INR'): string {
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency,
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(amount);
+}
+
 export function buildMonthlyReminderPayloads(
   debts: ActiveDebtDigest[],
   billingMonth: string,
@@ -30,7 +41,10 @@ export function buildMonthlyReminderPayloads(
 
   for (const debt of debts) {
     if (debt.status !== 'active') continue;
-    const remaining = Math.max(0, debt.total_amount - debt.acknowledged_amount);
+    const remaining = Math.max(
+      0,
+      roundCurrency(debt.total_amount - debt.acknowledged_amount)
+    );
     if (remaining <= 0) continue;
     if (alreadyNotifiedDebtIds.has(debt.id)) continue;
 
@@ -39,7 +53,7 @@ export function buildMonthlyReminderPayloads(
         ? Math.min(debt.fixed_amount, remaining)
         : remaining;
 
-    const formatted = formatINR(dueAmount, debt.currency);
+    const formatted = formatInr(dueAmount, debt.currency);
     const body =
       debt.plan_type === 'fixed'
         ? `Monthly payment of ${formatted} is due for "${debt.title}".`
@@ -57,3 +71,27 @@ export function buildMonthlyReminderPayloads(
 
   return results;
 }
+
+export async function insertMonthlyRemindersIdempotently(
+  payloads: MonthlyReminderPayload[],
+  insertRow: (
+    row: MonthlyReminderPayload
+  ) => Promise<{ error: { code?: string; message?: string } | null }>
+): Promise<MonthlyReminderPayload[]> {
+  const inserted: MonthlyReminderPayload[] = [];
+
+  for (const row of payloads) {
+    const { error } = await insertRow(row);
+    if (!error) {
+      inserted.push(row);
+      continue;
+    }
+    if (error.code === '23505') {
+      continue;
+    }
+    throw new Error(error.message || 'Failed to insert monthly reminder');
+  }
+
+  return inserted;
+}
+

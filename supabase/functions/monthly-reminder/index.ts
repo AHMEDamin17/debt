@@ -1,18 +1,14 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import {
+  buildMonthlyReminderPayloads,
+  insertMonthlyRemindersIdempotently,
+  type ActiveDebtDigest,
+} from './logic.ts';
 
 const supabaseUrl = Deno.env.get('SUPABASE_URL')!;
 const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const cronSecret = Deno.env.get('CRON_SECRET') ?? '';
 const pushSecret = Deno.env.get('PUSH_FUNCTION_SECRET') ?? '';
-
-function formatInr(amount: number, currency = 'INR'): string {
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency,
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount);
-}
 
 Deno.serve(async (req) => {
   if (req.method !== 'POST') {
@@ -42,55 +38,56 @@ Deno.serve(async (req) => {
     return new Response('Failed to query debts', { status: 500 });
   }
 
-  const { data: existingRows } = await supabase
+  const { data: existingRows, error: existingError } = await supabase
     .from('notifications')
     .select('debt_id')
     .eq('type', 'monthly_due')
     .eq('billing_month', billingMonth);
 
+  if (existingError) {
+    return new Response('Failed to query existing reminders', { status: 500 });
+  }
+
   const alreadyNotified = new Set(
-    (existingRows ?? []).map((r) => r.debt_id).filter(Boolean)
+    (existingRows ?? [])
+      .map((r) => r.debt_id as string | null)
+      .filter((id): id is string => Boolean(id))
   );
 
-  const notificationsToInsert = [];
-  for (const debt of activeDebts ?? []) {
-    const remaining = Number(debt.total_amount) - Number(debt.acknowledged_amount);
-    if (remaining <= 0 || alreadyNotified.has(debt.id)) continue;
+  const normalizedDebts: ActiveDebtDigest[] = (activeDebts ?? []).map((d) => ({
+    id: String(d.id),
+    borrower_id: String(d.borrower_id),
+    title: String(d.title),
+    currency: String(d.currency),
+    total_amount: Number(d.total_amount),
+    acknowledged_amount: Number(d.acknowledged_amount),
+    plan_type: d.plan_type as 'fixed' | 'flexible',
+    fixed_amount: d.fixed_amount === null ? null : Number(d.fixed_amount),
+    status: d.status as ActiveDebtDigest['status'],
+  }));
 
-    const due =
-      debt.plan_type === 'fixed' && debt.fixed_amount
-        ? Math.min(Number(debt.fixed_amount), remaining)
-        : remaining;
+  const candidates = buildMonthlyReminderPayloads(
+    normalizedDebts,
+    billingMonth,
+    alreadyNotified
+  );
 
-    const formatted = formatInr(due, debt.currency);
-    notificationsToInsert.push({
-      user_id: debt.borrower_id,
-      debt_id: debt.id,
-      type: 'monthly_due',
-      billing_month: billingMonth,
-      title: 'Monthly debt payment reminder',
-      body:
-        debt.plan_type === 'fixed'
-          ? `Monthly payment of ${formatted} is due for "${debt.title}".`
-          : `Monthly reminder: ${formatted} remaining on "${debt.title}".`,
-    });
-  }
-
-  if (notificationsToInsert.length === 0) {
-    return Response.json({ inserted: 0, billingMonth });
-  }
-
-  const { error: insertError } = await supabase
-    .from('notifications')
-    .insert(notificationsToInsert);
-
-  if (insertError) {
+  let insertedRows;
+  try {
+    insertedRows = await insertMonthlyRemindersIdempotently(
+      candidates,
+      async (row) => {
+        const { error } = await supabase.from('notifications').insert(row);
+        return { error };
+      }
+    );
+  } catch {
     return new Response('Failed to insert reminders', { status: 500 });
   }
 
-  if (pushSecret) {
+  if (pushSecret && insertedRows.length > 0) {
     await Promise.allSettled(
-      notificationsToInsert.map((n) =>
+      insertedRows.map((n) =>
         fetch(`${supabaseUrl}/functions/v1/send-push`, {
           method: 'POST',
           headers: {
@@ -101,6 +98,7 @@ Deno.serve(async (req) => {
             user_id: n.user_id,
             title: n.title,
             body: n.body,
+            url: '/',
           }),
         })
       )
@@ -108,7 +106,7 @@ Deno.serve(async (req) => {
   }
 
   return Response.json({
-    inserted: notificationsToInsert.length,
+    inserted: insertedRows.length,
     billingMonth,
   });
 });

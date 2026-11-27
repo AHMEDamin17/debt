@@ -16,3 +16,4 @@ jobs:
             "${{ secrets.SUPABASE_URL }}/functions/v1/monthly-reminder" \
             -H "x-cron-secret: ${{ secrets.CRON_SECRET }}" \
             -H "Content-Type: application/json"
+

@@ -25,3 +25,4 @@ describe('StatusBadge', () => {
     expect(screen.getByText('Flagged')).toBeInTheDocument();
   });
 });
+

@@ -74,3 +74,4 @@ export function NotificationFeed({
     </div>
   );
 }
+

@@ -12,9 +12,9 @@ create table public.profiles (
 
 alter table public.profiles enable row level security;
 
-create policy profiles_select_authenticated on public.profiles
-  for select to authenticated
-  using (true);
+-- Lock identity columns at privilege level as well as trigger level
+revoke update on public.profiles from authenticated;
+grant update (full_name) on public.profiles to authenticated;
 
 create policy profiles_update_self on public.profiles
   for update to authenticated
@@ -53,6 +53,18 @@ create index debts_active_balance_idx on public.debts (status) where status = 'a
 
 alter table public.debts enable row level security;
 
+-- Restrict profile reads to self or active/pending debt counterparties
+create policy profiles_select_authenticated on public.profiles
+  for select to authenticated
+  using (
+    (select auth.uid()) = id
+    or exists (
+      select 1 from public.debts d
+      where (d.borrower_id = (select auth.uid()) and d.lender_id = profiles.id)
+         or (d.lender_id = (select auth.uid()) and d.borrower_id = profiles.id)
+    )
+  );
+
 create policy debts_select_party on public.debts
   for select to authenticated
   using (
@@ -66,6 +78,7 @@ create policy debts_insert_borrower on public.debts
     (select auth.uid()) = borrower_id
     and status = 'pending'
     and acknowledged_amount = 0
+    and accepted_at is null and settled_at is null
   );
 
 create policy debts_update_party on public.debts
@@ -185,6 +198,8 @@ create policy notifications_update_own on public.notifications
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id);
 
+alter publication supabase_realtime add table public.notifications;
+
 -- 5. Push Subscriptions
 create table public.push_subscriptions (
   id uuid primary key default gen_random_uuid(),
@@ -204,7 +219,60 @@ create policy push_subscriptions_manage_own on public.push_subscriptions
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id);
 
+create or replace function public.upsert_push_subscription(
+  p_endpoint text,
+  p_p256dh text,
+  p_auth text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  caller_id uuid := (select auth.uid());
+begin
+  if caller_id is null then
+    raise exception 'Authentication required.';
+  end if;
+
+  insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
+  values (caller_id, p_endpoint, p_p256dh, p_auth)
+  on conflict (endpoint) do update
+    set user_id = caller_id,
+        p256dh = excluded.p256dh,
+        auth = excluded.auth;
+end;
+$$;
+
+revoke execute on function public.upsert_push_subscription(text, text, text) from public, anon;
+grant execute on function public.upsert_push_subscription(text, text, text) to authenticated;
+
 -- 6. Functions & Triggers
+
+-- Prevent authenticated users from changing profile id or email
+create or replace function public.lock_profile_identity()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if pg_trigger_depth() > 1 then
+    return new;
+  end if;
+
+  if new.id <> old.id or lower(new.email) <> lower(old.email) then
+    raise exception 'Profile identity fields cannot be modified.';
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger trg_lock_profile_identity
+  before update on public.profiles
+  for each row execute function public.lock_profile_identity();
 
 -- Auto-create profile and backfill any debts addressed to this user's email
 create or replace function public.handle_new_user()
@@ -264,7 +332,7 @@ begin
 end;
 $$;
 
-create trigger trg_resolve_debt_lender
+create trigger trg_01_resolve_debt_lender
   before insert or update of lender_email on public.debts
   for each row execute function public.resolve_debt_lender();
 
@@ -278,7 +346,7 @@ as $$
 declare
   caller_id uuid := (select auth.uid());
 begin
-  -- Allow atomic balance updates invoked by apply_acknowledged_payment trigger
+  -- Allow atomic balance updates and signup lender_id backfill invoked by trusted triggers
   if pg_trigger_depth() > 1 then
     return new;
   end if;
@@ -288,8 +356,8 @@ begin
   end if;
 
   if caller_id = old.lender_id then
-    if new.status not in ('active', 'declined') then
-      raise exception 'Lender can only accept or decline a debt proposal.';
+    if old.status <> 'pending' or new.status not in ('active', 'declined') then
+      raise exception 'Lender can only accept or decline a pending debt proposal.';
     end if;
     if new.total_amount <> old.total_amount
       or new.currency <> old.currency
@@ -300,18 +368,26 @@ begin
       or new.lender_email <> old.lender_email
       or new.title <> old.title
       or new.notes is distinct from old.notes
-      or new.acknowledged_amount <> old.acknowledged_amount then
+      or new.acknowledged_amount <> old.acknowledged_amount
+      or new.settled_at is distinct from old.settled_at
+      or new.created_at <> old.created_at then
       raise exception 'Lender cannot alter borrower debt proposal terms.';
     end if;
     if new.status = 'active' then
-      new.accepted_at := coalesce(new.accepted_at, now());
+      new.accepted_at := now();
+    else
+      new.accepted_at := null;
     end if;
   elsif caller_id = old.borrower_id then
     if new.status not in ('pending', 'declined') then
       raise exception 'Borrower cannot directly activate or settle a debt.';
     end if;
     if new.acknowledged_amount <> old.acknowledged_amount
-      or new.borrower_id <> old.borrower_id then
+      or new.borrower_id <> old.borrower_id
+      or new.accepted_at is distinct from old.accepted_at
+      or new.settled_at is distinct from old.settled_at
+      or new.created_at <> old.created_at
+      or (new.lender_email = old.lender_email and new.lender_id is distinct from old.lender_id) then
       raise exception 'Unauthorized debt state modification.';
     end if;
   else
@@ -322,7 +398,7 @@ begin
 end;
 $$;
 
-create trigger trg_lock_accepted_debt
+create trigger trg_02_lock_accepted_debt
   before update on public.debts
   for each row execute function public.lock_accepted_debt();
 
@@ -467,7 +543,9 @@ declare
   d_row record;
 begin
   if tg_table_name = 'debts' then
-    if tg_op = 'INSERT' or (tg_op = 'UPDATE' and old.status = 'declined' and new.status = 'pending') then
+    if tg_op = 'INSERT'
+      or (tg_op = 'UPDATE' and old.status = 'declined' and new.status = 'pending')
+      or (tg_op = 'UPDATE' and old.lender_id is null and new.lender_id is not null and new.status = 'pending') then
       if new.lender_id is not null then
         insert into public.notifications (user_id, debt_id, type, title, body)
         values (
@@ -475,7 +553,7 @@ begin
           new.id,
           'proposal_received',
           'New debt proposal',
-          format('%s proposed a %s debt of ₹%s.', new.title, new.plan_type, new.total_amount)
+          format('Debt "%s" (%s plan) for ₹%s needs your review.', new.title, new.plan_type, new.total_amount)
         );
       end if;
     elsif tg_op = 'UPDATE' and old.status <> new.status and new.status in ('active', 'declined') then
@@ -533,6 +611,51 @@ create trigger trg_notify_debts
 create trigger trg_notify_payments
   after insert or update on public.payments
   for each row execute function public.notify_debt_and_payment_events();
+
+-- Dispatch Web Push asynchronously via pg_net + Vault secrets (when configured)
+create or replace function public.dispatch_push_notification()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  edge_url text;
+  push_secret text;
+begin
+  if new.type = 'monthly_due' then
+    return new;
+  end if;
+
+  if exists (select 1 from pg_extension where extname = 'pg_net')
+    and exists (select 1 from pg_namespace where nspname = 'vault') then
+    execute $q$select decrypted_secret from vault.decrypted_secrets where name = 'supabase_url' limit 1$q$ into edge_url;
+    execute $q$select decrypted_secret from vault.decrypted_secrets where name = 'push_function_secret' limit 1$q$ into push_secret;
+
+    if edge_url is not null and push_secret is not null then
+      perform net.http_post(
+        url := rtrim(edge_url, '/') || '/functions/v1/send-push',
+        headers := jsonb_build_object(
+          'Content-Type', 'application/json',
+          'x-push-secret', push_secret
+        ),
+        body := jsonb_build_object(
+          'user_id', new.user_id,
+          'title', new.title,
+          'body', new.body,
+          'url', '/'
+        )
+      );
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+create trigger trg_dispatch_push
+  after insert on public.notifications
+  for each row execute function public.dispatch_push_notification();
 
 -- 7. Private Storage Bucket for Payment Proof Screenshots
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

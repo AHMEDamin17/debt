@@ -27,7 +27,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
   return navigator.serviceWorker.register('/sw.js');
 }
 
-export async function subscribeToWebPush(userId: string): Promise<boolean> {
+export async function subscribeToWebPush(_userId: string): Promise<boolean> {
   const vapidPublicKey = import.meta.env.VITE_VAPID_PUBLIC_KEY;
   if (!isWebPushSupported() || !vapidPublicKey) {
     return false;
@@ -38,10 +38,10 @@ export async function subscribeToWebPush(userId: string): Promise<boolean> {
     return false;
   }
 
-  const registration = await registerServiceWorker();
-  if (!registration) return false;
+  await registerServiceWorker();
+  const readyRegistration = await navigator.serviceWorker.ready;
 
-  const subscription = await registration.pushManager.subscribe({
+  const subscription = await readyRegistration.pushManager.subscribe({
     userVisibleOnly: true,
     applicationServerKey: urlBase64ToUint8Array(vapidPublicKey)
       .buffer as ArrayBuffer,
@@ -54,15 +54,11 @@ export async function subscribeToWebPush(userId: string): Promise<boolean> {
     return false;
   }
 
-  const { error } = await supabase.from('push_subscriptions').upsert(
-    {
-      user_id: userId,
-      endpoint: json.endpoint,
-      p256dh,
-      auth,
-    },
-    { onConflict: 'endpoint' }
-  );
+  const { error } = await supabase.rpc('upsert_push_subscription', {
+    p_endpoint: json.endpoint,
+    p_p256dh: p256dh,
+    p_auth: auth,
+  });
 
   return !error;
 }

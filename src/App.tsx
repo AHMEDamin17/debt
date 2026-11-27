@@ -106,12 +106,16 @@ function TrackerDashboard() {
 
   async function handleEnablePush() {
     if (!user) return;
-    const ok = await subscribeToWebPush(user.id);
-    setPushStatus(
-      ok
-        ? 'Mobile push notifications enabled.'
-        : 'Push notifications unavailable or permission declined.'
-    );
+    try {
+      const ok = await subscribeToWebPush(user.id);
+      setPushStatus(
+        ok
+          ? 'Mobile push notifications enabled.'
+          : 'Push notifications unavailable or permission declined.'
+      );
+    } catch {
+      setPushStatus('Could not enable push notifications on this device.');
+    }
   }
 
   async function handleOpenDebtFromAlert(debtId: string, notifId: string) {

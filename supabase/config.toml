@@ -1,0 +1,6 @@
+[functions.monthly-reminder]
+verify_jwt = false
+
+[functions.send-push]
+verify_jwt = false
+
